@@ -24,7 +24,8 @@ h1{margin:.2em 0}
 ul.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(9rem,1fr));gap:1rem;padding:0;list-style:none}
 .grid img,.grid .ph{width:100%;height:auto;aspect-ratio:2/3;object-fit:cover;background:var(--ph);border-radius:.3rem;display:block}
 .grid li{font-size:.85rem}
-.grid a{text-decoration:none;color:inherit}
+.grid a{text-decoration:none;color:inherit;position:relative;display:block}
+.grid .rate{position:absolute;top:.35rem;right:.35rem;font-size:1.1rem;line-height:1;filter:drop-shadow(0 1px 2px rgba(0,0,0,.6))}
 .grid small{color:var(--muted)}
 button.more{display:block;margin:1.5rem auto;cursor:pointer}
 img.cover{max-width:16rem;width:100%;height:auto;aspect-ratio:2/3;object-fit:cover;border-radius:.3rem}
@@ -100,8 +101,8 @@ fetch('/index.json').then(r=>r.ok?r.json():Promise.reject(r.status)).then(d=>{
    else{img=document.createElement('div');img.className='ph'}
    const t2=document.createElement('div'); t2.textContent=e.title+(e.year?' ('+e.year+')':'');
    a.append(img,t2);
+   if(e.rating){const r=document.createElement('span'); r.className='rate'; r.textContent=emoji(e.rating); r.title=e.rating+'/10'; r.setAttribute('role','img'); r.setAttribute('aria-label',e.rating+' out of 10'); a.append(r)}
    const s=document.createElement('small'); s.append(e.kind);
-   if(e.rating){const r=document.createElement('span'); r.textContent=emoji(e.rating); r.title=e.rating+'/10'; r.setAttribute('role','img'); r.setAttribute('aria-label',e.rating+' out of 10'); s.append(' · ',r)}
    if(e.date) s.append(' · '+month(e.date));
    li.append(a,s); return li}));
   more.hidden=list.length<=shown;
@@ -180,8 +181,16 @@ pub fn month_year(date: &str) -> String {
     }
 }
 
+/// The rating face pinned to a card's cover (top right); the grid script mirrors it.
+pub fn rating_badge(rating: Option<u8>) -> maud::Markup {
+    maud::html! {
+        @if let Some(r) = rating { span.rate role="img" title={(r) "/10"} aria-label={(r) " out of 10"} { (rating_emoji(r)) } }
+    }
+}
+
 /// The small line under a card or on a detail page: kind, a status label (detail pages only, and not
-/// the assumed `consumed`), the rating as a face, and when it was logged.
+/// the assumed `consumed`), the rating as a face (detail pages; cards pass None and use rating_badge),
+/// and when it was logged.
 pub fn meta_line(kind: &str, status: Option<&str>, rating: Option<u8>, consumed_at: Option<&str>) -> maud::Markup {
     maud::html! {
         (kind)

@@ -61,7 +61,8 @@ test('kind filter, with state kept in the URL; consumed, in progress and wanted 
   await page.fill('input[name=q]', 'zzpub');
   await expect(page.locator('#count')).toHaveText('1 entry');
   expect((await titles(page)).map((t) => t.split(' ')[1])).toEqual(['Gamma']);
-  await expect(page.locator('#grid li small')).toHaveText('game · 😄'); // the tab says the status, so cards do not
+  await expect(page.locator('#grid li small')).toHaveText('game'); // the tab says the status, so cards do not
+  await expect(page.locator('#grid li .rate')).toHaveText('😄');
 });
 
 test('no-JS pages list only their own status', async ({ browser }) => {
@@ -173,16 +174,22 @@ test('default order is date logged, newest first, undated last (grid and no-JS l
 
 test('cards and detail pages: faces for ratings, month and year logged, no status label on cards', async ({ page, browser }) => {
   const small = (p: import('@playwright/test').Page, t: string) => p.locator('#grid li', { hasText: t }).locator('small');
+  const badge = (p: import('@playwright/test').Page, t: string) => p.locator('#grid li', { hasText: t }).locator('a .rate');
   await page.goto('/?q=zzpub');
-  await expect(small(page, 'Zzpub Alpha')).toHaveText('movie · 😍 · Mar 2024'); // 9/10 logged 2024-03-01; "consumed" is assumed
-  await expect(small(page, 'Zzpub Alpha').locator('[title="9/10"]')).toHaveCount(1);
+  await expect(small(page, 'Zzpub Alpha')).toHaveText('movie · Mar 2024'); // logged 2024-03-01; "consumed" is assumed
+  await expect(badge(page, 'Zzpub Alpha')).toHaveText('😍'); // 9/10, pinned to the cover's top right
+  await expect(badge(page, 'Zzpub Alpha')).toHaveAttribute('title', '9/10');
+  const [cover, face] = [await page.locator('#grid li', { hasText: 'Zzpub Alpha' }).locator('a > :first-child').boundingBox(), await badge(page, 'Zzpub Alpha').boundingBox()];
+  expect(face!.y - cover!.y).toBeLessThan(20);
+  expect(cover!.x + cover!.width - (face!.x + face!.width)).toBeLessThan(20);
   await expect(page.locator('#grid')).not.toContainText('/10');
   await expect(page.locator('#grid')).not.toContainText('consumed');
 
   const ctx = await browser.newContext({ javaScriptEnabled: false }); // the server-rendered list says the same
   const p = await ctx.newPage();
   await p.goto('/');
-  await expect(small(p, 'Zzpub Alpha')).toHaveText('movie · 😍 · Mar 2024');
+  await expect(small(p, 'Zzpub Alpha')).toHaveText('movie · Mar 2024');
+  await expect(badge(p, 'Zzpub Alpha')).toHaveText('😍');
   await p.goto('/wanted');
   await expect(small(p, 'Zzpub Beta')).toHaveText('book');
   await ctx.close();
