@@ -381,8 +381,9 @@ async fn status_page(state: AppState, lq: ListQuery, status: Status) -> AxumResp
                         a href={"/entry/" (e.kind.as_str()) "/" (e.slug)} {
                             @if let Some(key) = &e.cover_key { img src=(cover_src(&state.env, key)) alt="" loading="lazy" width="300" height="450"; } @else { div.ph {} }
                             div { (e.title) @if let Some(y) = e.year { " (" (y) ")" } }
+                            (public_ui::rating_badge(e.rating))
                         }
-                        small { (public_ui::meta_line(e.kind.as_str(), None, e.rating, e.consumed_at.as_deref())) }
+                        small { (public_ui::meta_line(e.kind.as_str(), None, None, e.consumed_at.as_deref())) }
                     }
                 }
             }
