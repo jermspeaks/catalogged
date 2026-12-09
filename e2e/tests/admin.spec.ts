@@ -379,3 +379,51 @@ test('edit page: Identify takes a provider id and fetches that record (lookup mo
   await expect(page.locator('#msg')).toContainText('Lookup failed');
   expect(searches).toBe(2);
 });
+
+test('rate queue: unrated consumed entries newest logged first; keys and faces rate, skip, undo', async ({ page, request }) => {
+  // Far-future dates put these first in the queue whatever other tests seeded.
+  await seed(request, { kind: 'game', title: 'Zzq Rated', rating: 6, consumed_at: '2099-05-01' });
+  await seed(request, { kind: 'game', title: 'Zzq Wanted', status: 'wanted', consumed_at: '2099-04-01' });
+  const one = await seed(request, { kind: 'game', title: 'Zzq One', year: 2020, creator: 'Studio Q', consumed_at: '2099-03-01' });
+  const two = await seed(request, { kind: 'game', title: 'Zzq Two', consumed_at: '2099-02-01' });
+  await seed(request, { kind: 'game', title: 'Zzq Three', consumed_at: '2099-01-01' });
+  const title = page.locator('#cardtitle');
+
+  await page.goto('/admin');
+  await page.getByRole('link', { name: 'Rate', exact: true }).click();
+  await expect(page).toHaveURL(/\/admin\/rate$/);
+  await page.selectOption('#ratekind', 'game');
+  await expect(title).toHaveText('Zzq One (2020)'); // rated and wanted entries are not in the queue
+  await expect(page.locator('#cardmeta')).toHaveText('game · Studio Q');
+  await expect(page.locator('#cardlogged')).toHaveText('logged Mar 2099');
+
+  await page.keyboard.press('8');
+  await expect(title).toHaveText('Zzq Two');
+  expect((await entry(request, 'game', one)).body.rating).toBe(8);
+
+  await page.getByRole('button', { name: 'Skip →' }).click();
+  await expect(title).toHaveText('Zzq Three');
+  await page.keyboard.press('u'); // undoing a skip brings the card back
+  await expect(title).toHaveText('Zzq Two');
+
+  await page.getByRole('button', { name: 'Rate 10 out of 10' }).click();
+  await expect(title).toHaveText('Zzq Three');
+  expect((await entry(request, 'game', two)).body.rating).toBe(10);
+  await page.keyboard.press('u'); // undoing a rating clears it again
+  await expect(title).toHaveText('Zzq Two');
+  await expect.poll(async () => (await entry(request, 'game', two)).body.rating).toBeNull();
+  await expect(page.locator('#rateinfo')).toHaveText('1 rated, 0 skipped this session');
+});
+
+test('rating endpoint sets or clears only the rating', async ({ request }) => {
+  const slug = await seed(request, { kind: 'movie', title: 'Zzq Endpoint', review: 'keep me', consumed_at: '2020-01-01' });
+  const put = (rating: unknown, s = slug) => request.put(`/admin/api/entries/movie/${s}/rating`, { data: { rating } });
+  expect((await put(11)).status()).toBe(400);
+  expect((await put(0)).status()).toBe(400);
+  expect((await put(5, 'no-such-entry')).status()).toBe(404);
+  expect((await put(7)).status()).toBe(200);
+  const { body } = await entry(request, 'movie', slug);
+  expect([body.rating, body.review, body.consumed_at]).toEqual([7, 'keep me', '2020-01-01']);
+  expect((await put(null)).status()).toBe(200);
+  expect((await entry(request, 'movie', slug)).body.rating).toBeNull();
+});

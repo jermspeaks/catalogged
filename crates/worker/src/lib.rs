@@ -66,6 +66,8 @@ fn router(env: Env) -> Router {
         .route("/admin", get(admin_page))
         .route("/admin/", get(admin_page))
         .route("/admin/edit/{kind}/{slug}", get(admin_edit_page))
+        .route("/admin/rate", get(admin_rate_page))
+        .route("/admin/api/unrated", get(unrated))
         .route("/admin/assets/webp_enc.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript"), (header::CACHE_CONTROL, "private, max-age=604800")], include_bytes!("vendor/webp_enc.js").as_slice()) }))
         .route("/admin/assets/webp_enc.wasm", get(|| async { ([(header::CONTENT_TYPE, "application/wasm"), (header::CACHE_CONTROL, "private, max-age=604800")], include_bytes!("vendor/webp_enc.wasm").as_slice()) }))
         .route("/admin/api/search", get(search))
@@ -78,6 +80,7 @@ fn router(env: Env) -> Router {
             get(get_entry).put(edit_entry).delete(delete_entry),
         )
         .route("/admin/api/entries/{kind}/{slug}/cover", put(put_cover))
+        .route("/admin/api/entries/{kind}/{slug}/rating", put(put_rating))
         .with_state(AppState { env })
 }
 
@@ -465,6 +468,85 @@ async fn admin_edit_page(State(state): State<AppState>, Path((kind, slug)): Path
     };
     let cover = e.cover_key.as_deref().map(|k| cover_src(&state.env, k));
     Ok(Html(admin_ui::edit_page(&e, cover).into_string()))
+}
+
+#[worker::send]
+async fn admin_rate_page(State(state): State<AppState>) -> Result<Html<String>, ApiErr> {
+    admin_guard(&state.env)?;
+    Ok(Html(admin_ui::rate_page(&cover_src(&state.env, "")).into_string()))
+}
+
+#[derive(Deserialize)]
+struct UnratedQuery {
+    kind: Option<Kind>,
+    #[serde(default)]
+    offset: u32,
+}
+
+const UNRATED_BATCH: u32 = 20;
+
+/// The rating queue: consumed entries without a rating, newest logged first (undated last). Rated
+/// entries drop out, so the client passes only the number it skipped as `offset`. Walks the logged
+/// index and filters, so a batch reads about (skipped + rated-in-between + 20) rows.
+#[worker::send]
+async fn unrated(State(state): State<AppState>, Query(q): Query<UnratedQuery>) -> Result<Json<Vec<Entry>>, ApiErr> {
+    admin_guard(&state.env)?;
+    let mut params: Vec<JsValue> = vec![f64::from(UNRATED_BATCH).into(), f64::from(q.offset.min(10_000)).into()];
+    let kind = match q.kind {
+        Some(k) => {
+            params.push(k.as_str().into());
+            " AND kind = ?3"
+        }
+        None => "",
+    };
+    let rows = state
+        .env
+        .d1("DB")
+        .map_err(internal)?
+        .prepare(format!(
+            "SELECT {COLS} FROM entries WHERE status = 'consumed' AND rating IS NULL{kind} \
+             ORDER BY consumed_at DESC, updated_at DESC LIMIT ?1 OFFSET ?2"
+        ))
+        .bind(&params)
+        .map_err(internal)?
+        .all()
+        .await
+        .map_err(internal)?
+        .results::<Entry>()
+        .map_err(internal)?;
+    Ok(Json(rows))
+}
+
+#[derive(Deserialize)]
+struct RatingBody {
+    rating: Option<u8>,
+}
+
+/// Set or clear (null) just the rating, so the rating queue never round-trips the other fields.
+#[worker::send]
+async fn put_rating(
+    State(state): State<AppState>,
+    Path((kind, slug)): Path<(String, String)>,
+    Json(b): Json<RatingBody>,
+) -> Result<Json<serde_json::Value>, ApiErr> {
+    admin_guard(&state.env)?;
+    if b.rating.is_some_and(|r| !(1..=10).contains(&r)) {
+        return Err((StatusCode::BAD_REQUEST, "rating must be 1 to 10".into()));
+    }
+    let res = state
+        .env
+        .d1("DB")
+        .map_err(internal)?
+        .prepare("UPDATE entries SET rating = ?1, updated_at = datetime('now') WHERE kind = ?2 AND slug = ?3")
+        .bind(&[opt(b.rating.map(f64::from)), kind.into(), slug.into()])
+        .map_err(internal)?
+        .run()
+        .await
+        .map_err(internal)?;
+    if res.meta().map_err(internal)?.and_then(|m| m.changes).unwrap_or(0) == 0 {
+        return Err((StatusCode::NOT_FOUND, "no such entry".into()));
+    }
+    Ok(Json(serde_json::json!({ "rating": b.rating })))
 }
 
 #[derive(Deserialize)]
