@@ -293,7 +293,7 @@ fn shell(title: &str, body: Markup, js: &str) -> Markup {
             }
             body {
                 header.top {
-                    nav.bar { a href="/" { "← Public site" } a href="/admin" { "Admin home" } }
+                    nav.bar { a href="/" { "← Public site" } a href="/admin" { "Admin home" } a href="/admin/rate" { "Rate" } }
                     (theme_picker())
                 }
                 (body)
@@ -463,6 +463,157 @@ pub fn edit_page(e: &Entry, cover_url: Option<String>) -> Markup {
             }
         }
     }, EDIT_JS)
+}
+
+const RATE_CSS: &str = r#"
+#ratebox{max-width:22rem;margin:1rem auto;text-align:center}
+#card{background:var(--card);border:1px solid var(--line);border-radius:.8rem;padding:.8rem;box-shadow:0 4px 18px rgba(0,0,0,.15);touch-action:pan-y;user-select:none;transition:transform .2s ease,opacity .2s ease}
+#card.out-left{transform:translateX(-120%) rotate(-12deg);opacity:0}
+#card.out-right{transform:translateX(120%) rotate(12deg);opacity:0}
+#card img,#card .ph{height:min(52vh,28rem);max-width:100%;aspect-ratio:2/3;object-fit:cover;border-radius:.5rem;display:block;margin:0 auto;background-color:var(--ph)}
+#ratebox [hidden]{display:none}
+#card h2{margin:.6rem 0 .2rem;font-size:1.2rem}
+#card p{margin:.1rem 0;color:var(--muted);font-size:.9rem}
+#faces{display:grid;grid-template-columns:repeat(5,1fr);gap:.4rem;margin:1rem 0}
+#faces button{padding:.4rem 0;font-size:1.3rem;line-height:1.1}
+#faces button small{display:block;font-size:.7rem;color:var(--muted)}
+#ratebox .row{justify-content:center}
+#rateinfo{color:var(--muted);font-size:.85rem}
+"#;
+
+const RATE_JS: &str = r#"
+const box = $('#ratebox'), COVERS = box.dataset.covers, card = $('#card'), kindSel = $('#ratekind');
+let queue = [], skipped = 0, done = 0, undoStack = [], loading = null, exhausted = false;
+const seen = new Set();
+const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const logged = (d) => d ? (MONTHS[+d.slice(5, 7) - 1] || '') + ' ' + d.slice(0, 4) : 'undated';
+
+async function fill() {
+  if (exhausted || queue.length > 3) return;
+  loading ||= (async () => {
+    const u = new URLSearchParams({ offset: skipped });
+    if (kindSel.value) u.set('kind', kindSel.value);
+    const r = await fetch('/admin/api/unrated?' + u);
+    if (!r.ok) throw new Error('loading failed (' + r.status + ')');
+    const rows = await r.json();
+    if (rows.length === 0) exhausted = true;
+    for (const e of rows) if (!seen.has(e.id)) { seen.add(e.id); queue.push(e); }
+  })().catch((e) => msg(e.message)).finally(() => { loading = null; });
+  await loading;
+}
+
+function show() {
+  const e = queue[0];
+  card.className = '';
+  $('#rateinfo').textContent = done + ' rated, ' + skipped + ' skipped this session';
+  box.dataset.empty = e ? '' : 'yes';
+  $('#done').hidden = !!e; card.hidden = !e; $('#faces').hidden = !e; $('#ratectl').hidden = !e;
+  if (!e) return;
+  card.dataset.kind = e.kind; card.dataset.slug = e.slug;
+  const img = $('#cardimg');
+  if (e.cover_key) { img.src = COVERS + e.cover_key; img.hidden = false; $('#cardph').hidden = true; }
+  else { img.removeAttribute('src'); img.hidden = true; $('#cardph').hidden = false; }
+  $('#cardtitle').textContent = e.title + (e.year ? ' (' + e.year + ')' : '');
+  $('#cardmeta').textContent = [e.kind, e.creator].filter(Boolean).join(' · ');
+  $('#cardlogged').textContent = 'logged ' + logged(e.consumed_at);
+  const a = $('#cardedit'); a.href = '/admin/edit/' + e.kind + '/' + encodeURIComponent(e.slug);
+  // Warm the next cover so the following card appears at once.
+  if (queue[1] && queue[1].cover_key) new Image().src = COVERS + queue[1].cover_key;
+}
+
+async function advance(dir) {
+  card.className = dir < 0 ? 'out-left' : 'out-right';
+  await new Promise((r) => setTimeout(r, 180));
+  queue.shift();
+  if (queue.length <= 3) await fill();
+  show();
+}
+
+async function putRating(e, rating) {
+  const r = await fetch('/admin/api/entries/' + e.kind + '/' + encodeURIComponent(e.slug) + '/rating', {
+    method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ rating }) });
+  if (!r.ok) throw new Error('saving failed (' + r.status + ')');
+}
+
+let acting = false;
+async function rate(n) {
+  const e = queue[0]; if (!e || acting) return; acting = true;
+  try {
+    await putRating(e, n);
+    done++; undoStack.push({ e, rated: n });
+    msg('Rated "' + e.title + '" ' + n + '/10');
+    await advance(1);
+  } catch (err) { msg(err.message); } finally { acting = false; }
+}
+
+async function skip() {
+  const e = queue[0]; if (!e || acting) return; acting = true;
+  try { skipped++; undoStack.push({ e, rated: null }); await advance(-1); } finally { acting = false; }
+}
+
+async function undo() {
+  const h = undoStack.pop(); if (!h || acting) return; acting = true;
+  try {
+    if (h.rated != null) { await putRating(h.e, null); done--; msg('Undid the rating for "' + h.e.title + '"'); }
+    else skipped--;
+    queue.unshift(h.e); show();
+  } catch (err) { undoStack.push(h); msg(err.message); } finally { acting = false; }
+}
+
+for (const b of document.querySelectorAll('#faces button')) b.onclick = () => rate(+b.dataset.r);
+$('#skip').onclick = skip; $('#undo').onclick = undo;
+document.addEventListener('keydown', (ev) => {
+  if (ev.target.closest('select,input,textarea') || ev.metaKey || ev.ctrlKey || ev.altKey) return;
+  if (/^[0-9]$/.test(ev.key)) { ev.preventDefault(); rate(ev.key === '0' ? 10 : +ev.key); }
+  else if (ev.key === 's' || ev.key === 'ArrowRight') { ev.preventDefault(); skip(); }
+  else if (ev.key === 'u' || ev.key === 'Backspace') { ev.preventDefault(); undo(); }
+});
+// Swipe the card left to skip.
+let x0 = null;
+card.addEventListener('pointerdown', (ev) => { x0 = ev.clientX; });
+card.addEventListener('pointermove', (ev) => { if (x0 != null && ev.clientX < x0) card.style.transform = 'translateX(' + (ev.clientX - x0) + 'px) rotate(' + (ev.clientX - x0) / 20 + 'deg)'; });
+const release = (ev) => { if (x0 == null) return; const dx = ev.clientX - x0; x0 = null; card.style.transform = ''; if (dx < -80) skip(); };
+card.addEventListener('pointerup', release); card.addEventListener('pointercancel', () => { x0 = null; card.style.transform = ''; });
+kindSel.onchange = async () => { queue = []; skipped = 0; undoStack = []; exhausted = false; seen.clear(); await fill(); show(); };
+fill().then(show);
+"#;
+
+/// The rating queue: one consumed, unrated entry at a time, newest logged first.
+pub fn rate_page(covers_base: &str) -> Markup {
+    shell("Rate · catalogged admin", html! {
+        style { (PreEscaped(RATE_CSS)) }
+        h1 { "Rate" }
+        div.row {
+            label { "Kind "
+                select #ratekind {
+                    option value="" { "All" } option value="movie" { "Movies" } option value="show" { "TV shows" } option value="game" { "Games" } option value="book" { "Books" }
+                }
+            }
+            span #rateinfo {}
+        }
+        p #msg role="status" aria-live="polite" {}
+        div #ratebox data-covers=(covers_base) {
+            div #card hidden {
+                img #cardimg alt="" hidden;
+                div #cardph.ph hidden {}
+                h2 #cardtitle {}
+                p #cardmeta {}
+                p #cardlogged {}
+                p { a #cardedit { "Edit entry" } }
+            }
+            div #faces hidden {
+                @for r in 1..=10u8 {
+                    button type="button" data-r=(r) title={(r) "/10"} aria-label={"Rate " (r) " out of 10"} { (crate::public_ui::rating_emoji(r)) small { (r) } }
+                }
+            }
+            div #ratectl.row hidden {
+                button #undo type="button" title="U or Backspace" { "↶ Undo" }
+                button #skip type="button" title="S, → or swipe left" { "Skip →" }
+            }
+            p #done hidden { "Nothing left to rate here." }
+            p #ratehelp { small { "Keys: 1–9, 0 for 10 · S or → skips · U undoes" } }
+        }
+    }, RATE_JS)
 }
 
 /// Percent-encodes everything but unreserved characters (enough for a title filter in a query string).
